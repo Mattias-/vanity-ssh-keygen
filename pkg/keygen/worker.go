@@ -1,10 +1,13 @@
 package keygen
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 type Worker struct {
 	results chan SSHKey
-	count   int64
+	count   atomic.Int64
 
 	Matchfunc func(SSHKey) bool
 	Keyfunc   func() SSHKey
@@ -18,7 +21,7 @@ func (w *Worker) Run(ctx context.Context) {
 			return
 		default:
 		}
-		w.count += 1
+		w.count.Add(1)
 		k.Generate()
 		if w.Matchfunc(k) {
 			// A result was found!
@@ -32,7 +35,7 @@ func (w *Worker) Run(ctx context.Context) {
 }
 
 func (w *Worker) Count() int64 {
-	return w.count
+	return w.count.Load()
 }
 
 func (w *Worker) SetResultChan(results chan SSHKey) {

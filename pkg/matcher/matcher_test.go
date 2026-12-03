@@ -1,7 +1,6 @@
 package matcher
 
 import (
-	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -55,37 +54,52 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
-var letters = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+var base64Alphabet = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/")
 
-func randSeq(n int) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		// #nosec G404
-		b[i] = letters[rand.IntN(len(letters))]
+func buildBenchmarkED25519Keys(count int) []keygen.SSHKey {
+	const prefix = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"
+	state := uint64(0x9e3779b97f4a7c15)
+	keys := make([]keygen.SSHKey, count)
+	for i := range keys {
+		buf := make([]byte, 81)
+		copy(buf, prefix)
+		for j := len(prefix); j < 80; j++ {
+			state ^= state << 13
+			state ^= state >> 7
+			state ^= state << 17
+			buf[j] = base64Alphabet[state&63]
+		}
+		buf[80] = '\n'
+		k := testKey(buf)
+		keys[i] = k
 	}
-	return b
+	return keys
 }
 
 func BenchmarkMatchIgnorecase(b *testing.B) {
+	const poolSize = 256
+	keys := buildBenchmarkED25519Keys(poolSize)
 	m := ignorecase.New()
 	m.SetMatchString("abcdef")
-	var k testKey
-	b.ResetTimer()
+	b.ReportAllocs()
 
+	i := 0
 	for b.Loop() {
-		k = randSeq(100)
-		m.Match(k)
+		_ = m.Match(keys[i&(poolSize-1)])
+		i++
 	}
 }
 
 func BenchmarkMatchIgnorecaseED25519(b *testing.B) {
+	const poolSize = 256
+	keys := buildBenchmarkED25519Keys(poolSize)
 	m := ignorecaseed25519.New()
 	m.SetMatchString("abcdef")
-	var k testKey
-	b.ResetTimer()
+	b.ReportAllocs()
 
+	i := 0
 	for b.Loop() {
-		k = randSeq(100)
-		m.Match(k)
+		_ = m.Match(keys[i&(poolSize-1)])
+		i++
 	}
 }

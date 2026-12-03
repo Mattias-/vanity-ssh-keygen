@@ -58,7 +58,7 @@ Flags:
                                  ./pprof
       --pyroscope-profile        Profile the process and upload data to
                                  Pyroscope
-      --metrics                  Enable metrics server.
+      --metrics                  Enable OpenTelemetry metrics export.
       --otel-logs                Enable otel logs.
   -o, --output="pem-files"       Output format. One of: pem-files|json-file.
       --output-dir="./"          Output directory.

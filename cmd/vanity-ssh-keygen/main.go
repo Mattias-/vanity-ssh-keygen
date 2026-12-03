@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -69,11 +71,51 @@ type config struct {
 	Threads          int              `short:"j" help:"Execution threads. Defaults to the number of logical CPU cores" default:"${default_threads}"`
 	Profile          bool             `help:"Profile the process. Write pprof CPU profile to ./pprof" default:"false"`
 	PyroscopeProfile bool             `help:"Profile the process and upload data to Pyroscope" default:"false"`
-	Metrics          bool             `help:"Enable metrics server." default:"false"`
+	Metrics          bool             `help:"Enable OpenTelemetry metrics export." default:"false"`
 	OtelLogs         bool             `help:"Enable otel logs." default:"false"`
-	Output           string           `short:"o" help:"Output format. One of: pem-files|json-file." default:"pem-files"`
+	Output           string           `short:"o" help:"Output format. One of: pem-files|json-file." enum:"pem-files,json-file" default:"pem-files"`
 	OutputDir        string           `help:"Output directory." default:"./" type:"existingdir"`
 	StatsLogInterval time.Duration    `help:"Statistics will be printed at this interval, set to 0 to disable" default:"2s"`
+}
+
+func (c *config) validate() error {
+	if c.Threads <= 0 {
+		return fmt.Errorf("threads must be greater than 0, got %d", c.Threads)
+	}
+	if c.StatsLogInterval < 0 {
+		return fmt.Errorf("stats-log-interval must be non-negative, got %s", c.StatsLogInterval)
+	}
+	return nil
+}
+
+func resolveDefaultThreads(override string, numCPU int) int {
+	if override != "" {
+		if parsed, err := strconv.Atoi(override); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return numCPU
+}
+
+type levelHandler struct {
+	level slog.Leveler
+	next  slog.Handler
+}
+
+func (h *levelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.level.Level() && h.next.Enabled(ctx, level)
+}
+
+func (h *levelHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.next.Handle(ctx, r)
+}
+
+func (h *levelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &levelHandler{level: h.level, next: h.next.WithAttrs(attrs)}
+}
+
+func (h *levelHandler) WithGroup(name string) slog.Handler {
+	return &levelHandler{level: h.level, next: h.next.WithGroup(name)}
 }
 
 type app struct {
@@ -81,17 +123,17 @@ type app struct {
 	shutdownFuncs []func(context.Context) error
 }
 
-type resultSink = func(elapsed time.Duration, result keygen.SSHKey)
+type resultSink = func(elapsed time.Duration, result keygen.SSHKey) error
 
 func (a *app) shutdownAll() {
 	slog.Debug("Shutting down", "funcs", len(a.shutdownFuncs))
 
-	// Call shutdown functions with a new context with timeout.
+	// Call shutdown functions in reverse (LIFO) order with a new context with timeout.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var err error
-	for _, fn := range a.shutdownFuncs {
-		err = errors.Join(err, fn(shutdownCtx))
+	for i := len(a.shutdownFuncs) - 1; i >= 0; i-- {
+		err = errors.Join(err, a.shutdownFuncs[i](shutdownCtx))
 	}
 	if err != nil {
 		slog.Error("Error shutting down", "error", err)
@@ -104,6 +146,10 @@ func (a *app) addShutdownFunc(fn func(context.Context) error) {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	matcher.RegisterMatcher("ignorecase", ignorecase.New())
 	matcher.RegisterMatcher("ignorecase-ed25519", ignorecaseed25519.New())
 	keygen.RegisterKeygen("ed25519", func() keygen.SSHKey { return ed25519.New() })
@@ -114,11 +160,7 @@ func main() {
 	keygen.RegisterKeygen("mldsa-87", func() keygen.SSHKey { return mldsa.New(cryptomldsa.MLDSA87()) })
 	keygen.RegisterKeygen("mldsa44-ed25519", func() keygen.SSHKey { return mldsa44ed25519.New() })
 
-	defaultThreads := runtime.NumCPU()
-	overrideThreads := os.Getenv("OVERRIDE_DEFAULT_THREADS")
-	if overrideThreads != "" {
-		defaultThreads, _ = strconv.Atoi(overrideThreads)
-	}
+	defaultThreads := resolveDefaultThreads(os.Getenv("OVERRIDE_DEFAULT_THREADS"), runtime.NumCPU())
 	var a app
 	_ = kong.Parse(&a.config, kong.Vars{
 		"version":         versionString(),
@@ -128,33 +170,81 @@ func main() {
 		"matchers":        strings.Join(matcher.Names(), ","),
 		"default_matcher": matcher.Names()[0],
 	})
+	defer a.shutdownAll()
+
+	logLevel := slog.LevelInfo
+	if a.config.Debug {
+		logLevel = slog.LevelDebug
+	}
+	stderrHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: logLevel,
+	})
+	slog.SetDefault(slog.New(stderrHandler))
+
+	if err := a.config.validate(); err != nil {
+		slog.Error("Invalid configuration", "error", err)
+		return 1
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt,
-		os.Kill,
 		syscall.SIGTERM,
 	)
 
-	a.addShutdownFunc(func(ctx context.Context) error {
+	a.addShutdownFunc(func(_ context.Context) error {
 		slog.Debug("Stopping signal handler")
 		stop()
 		return nil
 	})
 
-	if a.config.Metrics {
-		exporter, err := otlpmetrichttp.New(ctx)
-		if err != nil {
-			slog.Error("Could not create metric exporter", "error", err)
-			os.Exit(1)
-		}
-		res := resource.NewWithAttributes(semconv.SchemaURL,
+	var otelRes *resource.Resource
+	if a.config.OtelLogs || a.config.Metrics {
+		otelRes = resource.NewWithAttributes(semconv.SchemaURL,
 			semconv.ServiceName(serviceName),
 			semconv.ServiceVersion(version),
 			semconv.ServiceInstanceID(instanceID),
 		)
+	}
+
+	if a.config.OtelLogs {
+		exporter, err := otlploghttp.New(ctx)
+		if err != nil {
+			slog.Error("Could not create log exporter", "error", err)
+			return 1
+		}
+		provider := log.NewLoggerProvider(
+			log.WithProcessor(
+				log.NewBatchProcessor(exporter),
+			),
+			log.WithResource(otelRes),
+		)
+		otel.SetLoggerProvider(provider)
+		otelHandler := &levelHandler{
+			level: logLevel,
+			next: otelslog.NewHandler(serviceName,
+				otelslog.WithLoggerProvider(provider),
+			),
+		}
+		slog.SetDefault(slog.New(slog.NewMultiHandler(stderrHandler, otelHandler)))
+
+		a.addShutdownFunc(func(ctx context.Context) error {
+			slog.Debug("Shutting down logger provider")
+			if err := provider.Shutdown(ctx); err != nil {
+				return fmt.Errorf("failed to stop logger provider: %w", err)
+			}
+			return nil
+		})
+	}
+
+	if a.config.Metrics {
+		exporter, err := otlpmetrichttp.New(ctx)
+		if err != nil {
+			slog.Error("Could not create metric exporter", "error", err)
+			return 1
+		}
 		provider := metric.NewMeterProvider(
 			metric.WithReader(metric.NewPeriodicReader(exporter)),
-			metric.WithResource(res),
+			metric.WithResource(otelRes),
 		)
 		otel.SetMeterProvider(provider)
 
@@ -167,57 +257,24 @@ func main() {
 		})
 	}
 
-	logLevel := slog.LevelInfo
-	if a.config.Debug {
-		logLevel = slog.LevelDebug
-	}
-	if a.config.OtelLogs {
-		exporter, err := otlploghttp.New(ctx)
-		if err != nil {
-			slog.Error("Could not create log exporter", "error", err)
-			os.Exit(1)
-		}
-		provider := log.NewLoggerProvider(
-			log.WithProcessor(
-				log.NewBatchProcessor(exporter),
-			))
-		otel.SetLoggerProvider(provider)
-		slog.SetDefault(otelslog.NewLogger(serviceName,
-			otelslog.WithAttributes(
-				semconv.ServiceVersion(version),
-				semconv.ServiceInstanceID(instanceID),
-			),
-		))
-
-		a.addShutdownFunc(func(ctx context.Context) error {
-			slog.Debug("Shutting down logger provider")
-			if err := provider.Shutdown(ctx); err != nil {
-				return fmt.Errorf("failed to stop logger provider: %w", err)
-			}
-			return nil
-		})
-	} else {
-		slog.SetDefault(
-			slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-				Level: logLevel,
-			})),
-		)
-	}
-
 	if a.config.Profile {
 		f, err := os.Create("./pprof")
 		if err != nil {
 			slog.Error("Could not create profile file", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		if err := pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
 			slog.Error("Could not start profiling", "error", err)
-			os.Exit(1)
+			return 1
 		}
 
 		a.addShutdownFunc(func(_ context.Context) error {
 			slog.Debug("Stopping CPU profile")
 			pprof.StopCPUProfile()
+			if err := f.Close(); err != nil {
+				return fmt.Errorf("failed to close profile file: %w", err)
+			}
 			return nil
 		})
 	}
@@ -244,7 +301,7 @@ func main() {
 		})
 		if err != nil {
 			slog.Error("Could not start profiling", "error", err)
-			os.Exit(1)
+			return 1
 		}
 
 		a.addShutdownFunc(func(_ context.Context) error {
@@ -256,13 +313,13 @@ func main() {
 	m, ok := matcher.Get(a.config.Matcher)
 	if !ok {
 		slog.Error("Invalid matcher")
-		os.Exit(1)
+		return 1
 	}
 	m.SetMatchString(a.config.MatchString)
 	k, ok := keygen.Get(a.config.KeyType)
 	if !ok {
 		slog.Error("Invalid key type")
-		os.Exit(1)
+		return 1
 	}
 
 	var outputter resultSink
@@ -273,14 +330,19 @@ func main() {
 		outputter = a.outputJSON
 	default:
 		slog.Error("Invalid output format", "output", a.config.Output)
+		return 1
 	}
 
-	a.runKeygen(ctx, m, k, outputter)
-	a.shutdownAll()
-	os.Exit(0)
+	if err := a.runKeygen(ctx, m, k, outputter); err != nil {
+		return 1
+	}
+	return 0
 }
 
-func (a *app) runKeygen(ctx context.Context, matcher matcher.Matcher, kg keygen.Keygen, outputter resultSink) {
+func (a *app) runKeygen(ctx context.Context, matcher matcher.Matcher, kg keygen.Keygen, outputter resultSink) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	results := make(chan keygen.SSHKey)
 	wp := workerpool.WorkerPool[chan keygen.SSHKey]{
 		Workers: make([]workerpool.Worker[chan keygen.SSHKey], 0, a.config.Threads),
@@ -293,60 +355,81 @@ func (a *app) runKeygen(ctx context.Context, matcher matcher.Matcher, kg keygen.
 		})
 	}
 
-	if a.config.StatsLogInterval != 0 {
+	wp.Start(runCtx)
+
+	var statsWG sync.WaitGroup
+	if a.config.StatsLogInterval > 0 {
 		ticker := time.NewTicker(a.config.StatsLogInterval)
+		statsWG.Add(1)
 		go func() {
+			defer statsWG.Done()
 			defer ticker.Stop()
 			for {
 				select {
 				case <-ticker.C:
 					wp.GetStats().Log()
-				case <-ctx.Done():
+				case <-runCtx.Done():
 					return
 				}
 			}
 		}()
 	}
 
-	wp.Start(ctx)
-
-	var result keygen.SSHKey
 	select {
-	case result = <-results:
+	case result := <-results:
+		cancel()
+		wp.Wait()
+		statsWG.Wait()
 		wps := wp.GetStats()
 		wps.Log()
-		outputter(wps.Elapsed, result)
+		return outputter(wps.Elapsed, result)
 	case <-ctx.Done():
 		slog.Info("Cancellation received, exiting...")
+		cancel()
+		wp.Wait()
+		statsWG.Wait()
+		return ctx.Err()
 	}
 }
 
-func (a *app) outputPEM(elapsed time.Duration, result keygen.SSHKey) {
+func sanitizeFileName(name string) string {
+	replacer := strings.NewReplacer("/", "_", "\\", "_", "\x00", "_")
+	safe := replacer.Replace(name)
+	safe = strings.ReplaceAll(safe, "..", "_")
+	if safe == "" || safe == "." {
+		return "key"
+	}
+	return safe
+}
+
+func (a *app) outputPEM(elapsed time.Duration, result keygen.SSHKey) error {
 	privK := result.SSHPrivkey()
 	pubK := result.SSHPubkey()
 	slog.Info("Found matching public key", "pubkey", string(pubK))
-	outDir := a.config.OutputDir + "/"
 
-	privkeyFileName := outDir + a.config.MatchString
-	pubkeyFileName := outDir + a.config.MatchString + ".pub"
+	baseName := sanitizeFileName(a.config.MatchString)
+	privkeyFileName := filepath.Join(a.config.OutputDir, baseName)
+	pubkeyFileName := filepath.Join(a.config.OutputDir, baseName+".pub")
 	if err := os.WriteFile(privkeyFileName, privK, 0o600); err != nil {
 		slog.Error("Could not write private key file", "error", err)
+		return fmt.Errorf("write private key file: %w", err)
 	}
 	if err := os.WriteFile(pubkeyFileName, pubK, 0o600); err != nil {
 		slog.Error("Could not write public key file", "error", err)
+		return fmt.Errorf("write public key file: %w", err)
 	}
 	slog.Info("Result keypair stored",
 		"privkey_file", privkeyFileName,
 		"pubkey_file", pubkeyFileName,
 		slog.Duration("elapsed", elapsed),
 	)
+	return nil
 }
 
-func (a *app) outputJSON(elapsed time.Duration, result keygen.SSHKey) {
+func (a *app) outputJSON(elapsed time.Duration, result keygen.SSHKey) error {
 	privK := result.SSHPrivkey()
 	pubK := result.SSHPubkey()
 	slog.Info("Found matching public key", "pubkey", string(pubK))
-	outDir := a.config.OutputDir + "/"
 
 	//nolint:gosec // The program is designed to generate private keys.
 	file, err := json.MarshalIndent(OutputData{
@@ -359,13 +442,15 @@ func (a *app) outputJSON(elapsed time.Duration, result keygen.SSHKey) {
 	}, "", " ")
 	if err != nil {
 		slog.Error("Could not marshal result to JSON", "error", err)
-		return
+		return fmt.Errorf("marshal result to JSON: %w", err)
 	}
-	jsonFileName := outDir + "result.json"
+	jsonFileName := filepath.Join(a.config.OutputDir, "result.json")
 	if err := os.WriteFile(jsonFileName, file, 0o600); err != nil {
 		slog.Error("Could not write result JSON file", "error", err)
+		return fmt.Errorf("write result JSON file: %w", err)
 	}
 	slog.Info("Result keypair stored", "json_file", jsonFileName)
+	return nil
 }
 
 func versionString() string {

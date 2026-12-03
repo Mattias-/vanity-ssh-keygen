@@ -1,13 +1,16 @@
 package ignorecaseed25519
 
 import (
-	"strings"
-
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen"
+	"github.com/Mattias-/vanity-ssh-keygen/pkg/matcher/internal/casefold"
 )
 
+// ed25519VariableStart is the index where the variable key bytes begin in an
+// OpenSSH ed25519 public key ("ssh-ed25519 " + 25 constant base64 header chars).
+const ed25519VariableStart = 37
+
 type ignorecaseEd25519Matcher struct {
-	matchString []byte
+	pattern casefold.Pattern
 }
 
 func New() *ignorecaseEd25519Matcher {
@@ -15,37 +18,19 @@ func New() *ignorecaseEd25519Matcher {
 }
 
 func (m *ignorecaseEd25519Matcher) SetMatchString(matchString string) {
-	m.matchString = []byte(strings.ToLower(matchString))
+	m.pattern.Set(matchString)
 }
 
 func (m *ignorecaseEd25519Matcher) Match(s keygen.SSHKey) bool {
 	pubK := s.SSHPubkey()
-	if len(pubK) < 37 {
+	end := len(pubK)
+	if end > ed25519VariableStart && pubK[end-1] == '\n' {
+		end--
+	}
+	if end < ed25519VariableStart {
 		return false
 	}
-	// The public key is 81 bytes long. The base64 part starts at index 37.
-	return containsCaseInsensitive(pubK[37:], m.matchString)
-}
-
-func containsCaseInsensitive(b, substr []byte) bool {
-	if len(substr) == 0 {
-		return true
-	}
-	for i := 0; i <= len(b)-len(substr); i++ {
-		match := true
-		for j := range substr {
-			c := b[i+j]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			if c != substr[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
+	// The public key is 81 bytes long ("ssh-ed25519 " + 68 base64 bytes + "\n").
+	// The variable base64 part starts at index 37; trailing '\n' is excluded.
+	return m.pattern.Contains(pubK[ed25519VariableStart:end])
 }

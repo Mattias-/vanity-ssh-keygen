@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 
-	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/ed25519/edkey"
+	"golang.org/x/crypto/ssh"
 )
 
 var ed25519BinaryHeader = []byte{0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9', 0, 0, 0, 32}
@@ -41,13 +41,9 @@ func (s *ed) SSHPubkey() []byte {
 }
 
 func (s *ed) SSHPrivkey() []byte {
-	privDER := edkey.MarshalED25519PrivateKey(s.privateKey)
-	b := pem.Block{
-		Type:    "OPENSSH PRIVATE KEY",
-		Headers: nil,
-		Bytes:   privDER,
+	b, err := ssh.MarshalPrivateKey(s.privateKey, "")
+	if err != nil {
+		panic("ed25519: failed to marshal private key: " + err.Error())
 	}
-	// Private key in PEM format
-	privatePEM := pem.EncodeToMemory(&b)
-	return privatePEM
+	return pem.EncodeToMemory(b)
 }

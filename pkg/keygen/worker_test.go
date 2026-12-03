@@ -2,6 +2,7 @@ package keygen
 
 import (
 	"context"
+	"sync"
 	"testing"
 )
 
@@ -44,5 +45,46 @@ func TestWorker(t *testing.T) {
 
 	if res.(*mockWorkerKey).count != 5 {
 		t.Errorf("Expected key generate count 5, got %d", res.(*mockWorkerKey).count)
+	}
+}
+
+func TestWorkerConcurrentCount(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := &Worker{
+		Matchfunc: func(k SSHKey) bool {
+			return false
+		},
+		Keyfunc: func() SSHKey {
+			return &mockWorkerKey{}
+		},
+	}
+	w.SetResultChan(make(chan SSHKey, 1))
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.Run(ctx)
+	}()
+
+	var prev int64
+	for {
+		c := w.Count()
+		if c < prev {
+			t.Errorf("Count decreased from %d to %d", prev, c)
+		}
+		prev = c
+		if c >= 1000 {
+			break
+		}
+	}
+
+	cancel()
+	wg.Wait()
+
+	if w.Count() < prev {
+		t.Errorf("Final count %d is less than previously observed %d", w.Count(), prev)
 	}
 }
