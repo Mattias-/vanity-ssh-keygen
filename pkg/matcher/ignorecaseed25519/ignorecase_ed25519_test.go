@@ -133,6 +133,24 @@ func TestIgnoreCaseEd25519Matcher(t *testing.T) {
 			pubkey:      ed25519Prefix + "AAAab\n",
 			want:        true,
 		},
+		{
+			name:        "non-ed25519 RSA key returns false",
+			matchString: "abc",
+			pubkey:      "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQABC1234567890\n",
+			want:        false,
+		},
+		{
+			name:        "non-ed25519 ML-DSA key returns false",
+			matchString: "abc",
+			pubkey:      "ssh-mldsa65 AAAAC3NzaC1tbGRzYTY1AAAAIABC1234567890\n",
+			want:        false,
+		},
+		{
+			name:        "non-ed25519 key returns false even with empty pattern",
+			matchString: "",
+			pubkey:      "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQABC1234567890\n",
+			want:        false,
+		},
 	}
 
 	for _, tc := range testCases {

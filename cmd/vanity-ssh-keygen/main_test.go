@@ -258,6 +258,114 @@ func TestOutputJSONError(t *testing.T) {
 	}
 }
 
+func TestOverwriteTightensPermissions(t *testing.T) {
+	t.Run("outputPEM", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		privFile := filepath.Join(tmpDir, "test")
+		pubFile := filepath.Join(tmpDir, "test.pub")
+
+		for _, f := range []string{privFile, pubFile} {
+			//nolint:gosec // G306: Intentionally creating loose-permission file to verify overwrite tightens it.
+			if err := os.WriteFile(f, []byte("old-content"), 0o644); err != nil {
+				t.Fatalf("failed to seed %s: %v", f, err)
+			}
+			//nolint:gosec // G302: Intentionally setting 0o644 regardless of umask.
+			if err := os.Chmod(f, 0o644); err != nil {
+				t.Fatalf("failed to chmod %s: %v", f, err)
+			}
+		}
+
+		a := &app{
+			config: config{
+				MatchString: "test",
+				OutputDir:   tmpDir,
+			},
+		}
+		key := &mockKey{
+			pub:  []byte("new-pub"),
+			priv: []byte("new-priv"),
+		}
+
+		if err := a.outputPEM(time.Second, key); err != nil {
+			t.Fatalf("outputPEM returned unexpected error: %v", err)
+		}
+
+		for _, tc := range []struct {
+			path string
+			want string
+		}{
+			{path: privFile, want: "new-priv"},
+			{path: pubFile, want: "new-pub"},
+		} {
+			info, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatalf("stat %s: %v", tc.path, err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Errorf("%s permissions = %o, want 0600", tc.path, perm)
+			}
+			//nolint:gosec // G304: Path is controlled by the test via t.TempDir().
+			got, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.path, err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("%s content = %q, want %q", tc.path, string(got), tc.want)
+			}
+		}
+	})
+
+	t.Run("outputJSON", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		jsonFile := filepath.Join(tmpDir, "result.json")
+
+		//nolint:gosec // G306: Intentionally creating loose-permission file to verify overwrite tightens it.
+		if err := os.WriteFile(jsonFile, []byte(`{"old":true}`), 0o644); err != nil {
+			t.Fatalf("failed to seed %s: %v", jsonFile, err)
+		}
+		//nolint:gosec // G302: Intentionally setting 0o644 regardless of umask.
+		if err := os.Chmod(jsonFile, 0o644); err != nil {
+			t.Fatalf("failed to chmod %s: %v", jsonFile, err)
+		}
+
+		a := &app{
+			config: config{
+				MatchString: "test",
+				OutputDir:   tmpDir,
+			},
+		}
+		key := &mockKey{
+			pub:  []byte("new-pub"),
+			priv: []byte("new-priv"),
+		}
+
+		if err := a.outputJSON(2*time.Second, key); err != nil {
+			t.Fatalf("outputJSON returned unexpected error: %v", err)
+		}
+
+		info, err := os.Stat(jsonFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", jsonFile, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%s permissions = %o, want 0600", jsonFile, perm)
+		}
+
+		//nolint:gosec // G304: Path is controlled by the test via t.TempDir().
+		content, err := os.ReadFile(jsonFile)
+		if err != nil {
+			t.Fatalf("read %s: %v", jsonFile, err)
+		}
+		var out OutputData
+		if err := json.Unmarshal(content, &out); err != nil {
+			t.Fatalf("unmarshal JSON: %v", err)
+		}
+		if out.PublicKey != "new-pub" || out.PrivateKey != "new-priv" || out.Metadata.FindString != "test" {
+			t.Errorf("unexpected JSON content: %+v", out)
+		}
+	})
+}
+
 type mockMatcher struct {
 	match bool
 }
@@ -297,27 +405,52 @@ func TestConfigValidate(t *testing.T) {
 	}{
 		{
 			name:    "valid default",
-			cfg:     config{Threads: 4, StatsLogInterval: 2 * time.Second},
+			cfg:     config{MatchString: "abc", Matcher: "ignorecase", KeyType: "ed25519", Threads: 4, StatsLogInterval: 2 * time.Second},
 			wantErr: false,
 		},
 		{
 			name:    "valid zero stats interval",
-			cfg:     config{Threads: 1, StatsLogInterval: 0},
+			cfg:     config{MatchString: "A+B/0=", Matcher: "ignorecase", KeyType: "rsa-2048", Threads: 1, StatsLogInterval: 0},
+			wantErr: false,
+		},
+		{
+			name:    "valid ignorecase-ed25519 with ed25519",
+			cfg:     config{MatchString: "abc", Matcher: "ignorecase-ed25519", KeyType: "ed25519", Threads: 1, StatsLogInterval: time.Second},
 			wantErr: false,
 		},
 		{
 			name:    "zero threads",
-			cfg:     config{Threads: 0, StatsLogInterval: time.Second},
+			cfg:     config{MatchString: "abc", Threads: 0, StatsLogInterval: time.Second},
 			wantErr: true,
 		},
 		{
 			name:    "negative threads",
-			cfg:     config{Threads: -2, StatsLogInterval: time.Second},
+			cfg:     config{MatchString: "abc", Threads: -2, StatsLogInterval: time.Second},
 			wantErr: true,
 		},
 		{
 			name:    "negative stats interval",
-			cfg:     config{Threads: 1, StatsLogInterval: -time.Second},
+			cfg:     config{MatchString: "abc", Threads: 1, StatsLogInterval: -time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "non-base64 match string punctuation",
+			cfg:     config{MatchString: "foo!", Matcher: "ignorecase", KeyType: "ed25519", Threads: 1, StatsLogInterval: time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "non-base64 match string space",
+			cfg:     config{MatchString: "hello world", Matcher: "ignorecase", KeyType: "ed25519", Threads: 1, StatsLogInterval: time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "ignorecase-ed25519 with rsa-2048",
+			cfg:     config{MatchString: "abc", Matcher: "ignorecase-ed25519", KeyType: "rsa-2048", Threads: 1, StatsLogInterval: time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "ignorecase-ed25519 with mldsa44-ed25519",
+			cfg:     config{MatchString: "abc", Matcher: "ignorecase-ed25519", KeyType: "mldsa44-ed25519", Threads: 1, StatsLogInterval: time.Second},
 			wantErr: true,
 		},
 	}

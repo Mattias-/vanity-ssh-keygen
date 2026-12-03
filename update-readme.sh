@@ -5,6 +5,21 @@ README_FILE="README.md"
 START_MARKER="<!-- vanity-ssh-keygen-usage:start -->"
 END_MARKER="<!-- vanity-ssh-keygen-usage:end -->"
 
+if [[ ! -f "$README_FILE" ]]; then
+    echo "Error: $README_FILE not found." >&2
+    exit 1
+fi
+
+if ! grep -qF -- "$START_MARKER" "$README_FILE"; then
+    echo "Error: start marker '$START_MARKER' not found in $README_FILE." >&2
+    exit 1
+fi
+
+if ! grep -qF -- "$END_MARKER" "$README_FILE"; then
+    echo "Error: end marker '$END_MARKER' not found in $README_FILE." >&2
+    exit 1
+fi
+
 # Run the help command and capture the output
 HELP_OUTPUT=$(OVERRIDE_DEFAULT_THREADS=8 ./vanity-ssh-keygen --help)
 

@@ -45,8 +45,17 @@ func New() *key {
 }
 
 func (k *key) Generate() {
-	k.mldsaPriv, _ = mldsa.GenerateKey(mldsa.MLDSA44())
-	k.edPub, k.edPriv, _ = ed25519.GenerateKey(rand.Reader)
+	mldsaPriv, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		panic("mldsa44ed25519: failed to generate ML-DSA-44 key: " + err.Error())
+	}
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic("mldsa44ed25519: failed to generate Ed25519 key: " + err.Error())
+	}
+	k.mldsaPriv = mldsaPriv
+	k.edPub = edPub
+	k.edPriv = edPriv
 	k.updatePubkey()
 }
 
@@ -58,6 +67,10 @@ func (k *key) updatePubkey() {
 
 func (k *key) SSHPubkey() []byte {
 	return k.pubKeyBuf[:]
+}
+
+func (k *key) MatchablePubkey() []byte {
+	return k.pubKeyBuf[prefixLen+(headerLen*4)/3 : pubKeyBufLen-1]
 }
 
 func (k *key) SSHPrivkey() []byte {
@@ -83,7 +96,9 @@ func marshalOpenSSHPrivateKey(pubBlob, compositePub, mldsaSeed, edSeed []byte) [
 	}
 
 	var checkBytes [4]byte
-	_, _ = rand.Read(checkBytes[:])
+	if _, err := rand.Read(checkBytes[:]); err != nil {
+		panic("mldsa44ed25519: failed to read random bytes: " + err.Error())
+	}
 	ci := binary.BigEndian.Uint32(checkBytes[:])
 
 	priv := make([]byte, 0, mldsaSeedSize+edSeedSize)

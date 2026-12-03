@@ -266,7 +266,8 @@ initChownData:
 
 # Administrator credentials when not using an existing secret (see below)
 adminUser: admin
-adminPassword: strongpassword
+# If not set, Helm auto-generates a random password
+# adminPassword:
 
 # Use an existing secret for the admin user.
 admin:

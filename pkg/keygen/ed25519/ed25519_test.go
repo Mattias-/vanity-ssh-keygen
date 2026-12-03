@@ -61,6 +61,37 @@ func TestEd25519(t *testing.T) {
 	}
 }
 
+func TestMatchablePubkey(t *testing.T) {
+	e := New()
+	e.Generate()
+
+	pub := e.SSHPubkey()
+	m := e.MatchablePubkey()
+	if len(m) != 43 {
+		t.Fatalf("MatchablePubkey() length = %d, want 43", len(m))
+	}
+	if bytes.Contains(m, []byte("ssh-ed25519")) {
+		t.Errorf("MatchablePubkey() should not contain algorithm prefix: %q", m)
+	}
+	if bytes.HasPrefix(m, []byte("AAAA")) {
+		t.Errorf("MatchablePubkey() should not start with fixed AAAA header: %q", m)
+	}
+	if bytes.ContainsAny(m, " \n") {
+		t.Errorf("MatchablePubkey() should not contain space or newline: %q", m)
+	}
+	trimmed := bytes.TrimSuffix(pub, []byte("\n"))
+	if !bytes.Equal(m, trimmed[37:]) {
+		t.Errorf("MatchablePubkey() = %q, want %q", m, trimmed[37:])
+	}
+
+	prefix1 := append([]byte(nil), trimmed[:37]...)
+	e.Generate()
+	prefix2 := bytes.TrimSuffix(e.SSHPubkey(), []byte("\n"))[:37]
+	if !bytes.Equal(prefix1, prefix2) {
+		t.Errorf("Skipped prefix was not constant across keys: %q != %q", prefix1, prefix2)
+	}
+}
+
 func BenchmarkSSHPubkey(b *testing.B) {
 	e := New()
 	e.Generate()

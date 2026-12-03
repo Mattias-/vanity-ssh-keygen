@@ -86,6 +86,12 @@ func (c *config) validate() error {
 	if c.StatsLogInterval < 0 {
 		return fmt.Errorf("stats-log-interval must be non-negative, got %s", c.StatsLogInterval)
 	}
+	if err := matcher.ValidateMatchString(c.MatchString); err != nil {
+		return err
+	}
+	if c.Matcher == "ignorecase-ed25519" && c.KeyType != "ed25519" {
+		return fmt.Errorf("matcher %q is only compatible with key type %q, got %q", c.Matcher, "ed25519", c.KeyType)
+	}
 	return nil
 }
 
@@ -178,8 +184,8 @@ func main() {
 }
 
 func run() int {
-	matcher.RegisterMatcher("ignorecase", ignorecase.New())
-	matcher.RegisterMatcher("ignorecase-ed25519", ignorecaseed25519.New())
+	matcher.RegisterMatcher("ignorecase", func() matcher.Matcher { return ignorecase.New() })
+	matcher.RegisterMatcher("ignorecase-ed25519", func() matcher.Matcher { return ignorecaseed25519.New() })
 	keygen.RegisterKeygen("ed25519", func() keygen.SSHKey { return ed25519.New() })
 	keygen.RegisterKeygen("rsa-2048", func() keygen.SSHKey { return rsa.New(2048) })
 	keygen.RegisterKeygen("rsa-4096", func() keygen.SSHKey { return rsa.New(4096) })
@@ -415,6 +421,33 @@ func sanitizeFileName(name string) string {
 	return safe
 }
 
+func writeSecretFile(path string, data []byte) (retErr error) {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".vanity-ssh-keygen-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if retErr != nil {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
 func (a *app) outputPEM(elapsed time.Duration, result keygen.SSHKey) error {
 	privK := result.SSHPrivkey()
 	pubK := result.SSHPubkey()
@@ -423,11 +456,11 @@ func (a *app) outputPEM(elapsed time.Duration, result keygen.SSHKey) error {
 	baseName := sanitizeFileName(a.config.MatchString)
 	privkeyFileName := filepath.Join(a.config.OutputDir, baseName)
 	pubkeyFileName := filepath.Join(a.config.OutputDir, baseName+".pub")
-	if err := os.WriteFile(privkeyFileName, privK, 0o600); err != nil {
+	if err := writeSecretFile(privkeyFileName, privK); err != nil {
 		slog.Error("Could not write private key file", "error", err)
 		return fmt.Errorf("write private key file: %w", err)
 	}
-	if err := os.WriteFile(pubkeyFileName, pubK, 0o600); err != nil {
+	if err := writeSecretFile(pubkeyFileName, pubK); err != nil {
 		slog.Error("Could not write public key file", "error", err)
 		return fmt.Errorf("write public key file: %w", err)
 	}
@@ -458,7 +491,7 @@ func (a *app) outputJSON(elapsed time.Duration, result keygen.SSHKey) error {
 		return fmt.Errorf("marshal result to JSON: %w", err)
 	}
 	jsonFileName := filepath.Join(a.config.OutputDir, "result.json")
-	if err := os.WriteFile(jsonFileName, file, 0o600); err != nil {
+	if err := writeSecretFile(jsonFileName, file); err != nil {
 		slog.Error("Could not write result JSON file", "error", err)
 		return fmt.Errorf("write result JSON file: %w", err)
 	}

@@ -18,6 +18,16 @@ func (m *mockSSHKey) SSHPrivkey() []byte {
 
 func (m *mockSSHKey) Generate() {}
 
+type mockMatchableKey struct {
+	pubkey    []byte
+	matchable []byte
+}
+
+func (m *mockMatchableKey) SSHPubkey() []byte       { return m.pubkey }
+func (m *mockMatchableKey) SSHPrivkey() []byte      { return nil }
+func (m *mockMatchableKey) Generate()               {}
+func (m *mockMatchableKey) MatchablePubkey() []byte { return m.matchable }
+
 func TestIgnoreCaseMatcher(t *testing.T) {
 	testCases := []struct {
 		name        string
@@ -85,6 +95,24 @@ func TestIgnoreCaseMatcher(t *testing.T) {
 			pubkey:      "ssh-rsa AAAab",
 			want:        true,
 		},
+		{
+			name:        "fallback skips algorithm prefix",
+			matchString: "rsa",
+			pubkey:      "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQXYZ\n",
+			want:        false,
+		},
+		{
+			name:        "fallback strips trailing newline",
+			matchString: "xyz\n",
+			pubkey:      "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQXYZ\n",
+			want:        false,
+		},
+		{
+			name:        "fallback matches payload right before trailing newline",
+			matchString: "xYz",
+			pubkey:      "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQXYZ\n",
+			want:        true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -96,5 +124,28 @@ func TestIgnoreCaseMatcher(t *testing.T) {
 				t.Errorf("Match(%q) with pattern %q = %v, want %v", tc.pubkey, tc.matchString, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIgnoreCaseMatcherMatchablePubkey(t *testing.T) {
+	key := &mockMatchableKey{
+		pubkey:    []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0123vAnItY\n"),
+		matchable: []byte("0123vAnItY"),
+	}
+
+	m := New()
+	m.SetMatchString("AAAAI")
+	if m.Match(key) {
+		t.Fatal("expected header in SSHPubkey not to match when MatchablePubkey is implemented")
+	}
+
+	m.SetMatchString("ed25519")
+	if m.Match(key) {
+		t.Fatal("expected algorithm prefix not to match when MatchablePubkey is implemented")
+	}
+
+	m.SetMatchString("vanity")
+	if !m.Match(key) {
+		t.Fatal("expected MatchablePubkey payload to match case-insensitively")
 	}
 }

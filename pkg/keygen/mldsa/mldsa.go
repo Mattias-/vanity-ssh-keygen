@@ -59,7 +59,11 @@ func New(params mldsa.Parameters) *localMLDSA {
 }
 
 func (s *localMLDSA) Generate() {
-	s.privateKey, _ = mldsa.GenerateKey(s.params)
+	priv, err := mldsa.GenerateKey(s.params)
+	if err != nil {
+		panic("mldsa: failed to generate key: " + err.Error())
+	}
+	s.privateKey = priv
 	s.updatePubkey()
 }
 
@@ -72,8 +76,15 @@ func (s *localMLDSA) SSHPubkey() []byte {
 	return s.pubKeyBuf
 }
 
+func (s *localMLDSA) MatchablePubkey() []byte {
+	return s.pubKeyBuf[s.prefixLen+(s.headerLen*4)/3 : len(s.pubKeyBuf)-1]
+}
+
 func (s *localMLDSA) SSHPrivkey() []byte {
-	privDER, _ := x509.MarshalPKCS8PrivateKey(s.privateKey)
+	privDER, err := x509.MarshalPKCS8PrivateKey(s.privateKey)
+	if err != nil {
+		panic("mldsa: failed to marshal private key: " + err.Error())
+	}
 	privBlock := pem.Block{
 		Type:    "PRIVATE KEY",
 		Headers: nil,

@@ -23,34 +23,104 @@ func (k testKey) Generate() {
 	panic("not implemented") // TODO: Implement
 }
 
-type mockMatcher struct{}
+type mockMatcher struct {
+	pattern string
+}
 
-func (m *mockMatcher) SetMatchString(s string)    {}
-func (m *mockMatcher) Match(k keygen.SSHKey) bool { return false }
+func (m *mockMatcher) SetMatchString(s string)    { m.pattern = s }
+func (m *mockMatcher) Match(k keygen.SSHKey) bool { return string(k.SSHPubkey()) == m.pattern }
 
 func TestRegistry(t *testing.T) {
-	name := "mock"
-	matcher := &mockMatcher{}
+	matchersMu.Lock()
+	orig := slices.Clone(matchers)
+	matchersMu.Unlock()
+	t.Cleanup(func() {
+		matchersMu.Lock()
+		matchers = orig
+		matchersMu.Unlock()
+	})
 
-	RegisterMatcher(name, matcher)
+	name := "mock"
+	RegisterMatcher(name, func() Matcher { return &mockMatcher{} })
 
 	names := Names()
-	found := slices.Contains(names, name)
-	if !found {
+	if !slices.Contains(names, name) {
 		t.Fatalf("Expected %s in names, but not found", name)
 	}
 
-	m, ok := Get(name)
+	m1, ok := Get(name)
 	if !ok {
 		t.Fatalf("Expected to find matcher %s, but not found", name)
 	}
-	if m == nil {
+	if m1 == nil {
 		t.Fatal("Matcher is nil")
+	}
+
+	m2, ok := Get(name)
+	if !ok || m2 == nil {
+		t.Fatalf("Expected second Get(%q) to return a non-nil matcher", name)
+	}
+	m1.SetMatchString("alpha")
+	m2.SetMatchString("beta")
+	if !m1.Match(testKey("alpha")) || m1.Match(testKey("beta")) {
+		t.Fatal("m1 state was unexpectedly affected by m2")
+	}
+	if !m2.Match(testKey("beta")) || m2.Match(testKey("alpha")) {
+		t.Fatal("m2 state was unexpectedly affected by m1")
+	}
+
+	RegisterMatcher("nil-factory", nil)
+	if slices.Contains(Names(), "nil-factory") {
+		t.Fatal("Expected nil factory not to be registered")
+	}
+	if _, ok := Get("nil-factory"); ok {
+		t.Fatal("Expected Get for nil factory to return false")
 	}
 
 	_, ok = Get("non-existent")
 	if ok {
 		t.Fatal("Expected not to find non-existent matcher")
+	}
+}
+
+func TestValidateMatchString(t *testing.T) {
+	valid := []struct {
+		name  string
+		input string
+	}{
+		{"empty", ""},
+		{"lowercase", "abcdefghijklmnopqrstuvwxyz"},
+		{"uppercase", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+		{"digits", "0123456789"},
+		{"symbols", "+/="},
+		{"mixed", "VaNiTy09+/="},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			if err := ValidateMatchString(tc.input); err != nil {
+				t.Errorf("ValidateMatchString(%q) = %v, want nil", tc.input, err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{"space", "abc def"},
+		{"exclamation", "abc!"},
+		{"hyphen", "ssh-ed25519"},
+		{"underscore", "abc_def"},
+		{"newline", "abc\n"},
+		{"unicode kelvin sign", "abc\u212adef"},
+		{"unicode accented", "café"},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if err := ValidateMatchString(tc.input); err == nil {
+				t.Errorf("ValidateMatchString(%q) = nil, want error", tc.input)
+			}
+		})
 	}
 }
 

@@ -93,6 +93,32 @@ func TestMLDSA(t *testing.T) {
 			if !m.privateKey.Equal(rawKey) {
 				t.Error("ssh.ParseRawPrivateKey key does not match generated private key")
 			}
+
+			matchable := m.MatchablePubkey()
+			if len(matchable) == 0 {
+				t.Fatal("MatchablePubkey() returned empty slice")
+			}
+			if bytes.Contains(matchable, []byte(tt.wantAlgo)) {
+				t.Errorf("MatchablePubkey() should not contain algorithm prefix %q", tt.wantAlgo)
+			}
+			if bytes.HasPrefix(matchable, []byte("AAAA")) {
+				t.Errorf("MatchablePubkey() should not start with fixed AAAA header: %q", matchable[:min(len(matchable), 16)])
+			}
+			if bytes.ContainsAny(matchable, " \n") {
+				t.Errorf("MatchablePubkey() should not contain space or newline")
+			}
+			trimmed := bytes.TrimSuffix(pub, []byte("\n"))
+			if !bytes.HasSuffix(trimmed, matchable) {
+				t.Error("MatchablePubkey() is not a suffix of trimmed SSHPubkey()")
+			}
+
+			skippedLen := len(trimmed) - len(matchable)
+			prefix1 := append([]byte(nil), trimmed[:skippedLen]...)
+			m.Generate()
+			prefix2 := bytes.TrimSuffix(m.SSHPubkey(), []byte("\n"))[:skippedLen]
+			if !bytes.Equal(prefix1, prefix2) {
+				t.Errorf("Skipped prefix was not constant across keys: %q != %q", prefix1, prefix2)
+			}
 		})
 	}
 }

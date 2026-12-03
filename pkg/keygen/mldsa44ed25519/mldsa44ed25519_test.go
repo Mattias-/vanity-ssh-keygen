@@ -118,6 +118,37 @@ func TestMLDSA44ED25519(t *testing.T) {
 	}
 }
 
+func TestMatchablePubkey(t *testing.T) {
+	k := New()
+	k.Generate()
+
+	pub := k.SSHPubkey()
+	m := k.MatchablePubkey()
+	if len(m) == 0 {
+		t.Fatal("MatchablePubkey() returned empty slice")
+	}
+	if bytes.Contains(m, []byte(keyAlgo)) {
+		t.Errorf("MatchablePubkey() should not contain algorithm prefix %q", keyAlgo)
+	}
+	if bytes.HasPrefix(m, []byte("AAAA")) {
+		t.Errorf("MatchablePubkey() should not start with fixed AAAA header: %q", m[:min(len(m), 16)])
+	}
+	if bytes.ContainsAny(m, " \n") {
+		t.Errorf("MatchablePubkey() should not contain space or newline")
+	}
+	trimmed := bytes.TrimSuffix(pub, []byte("\n"))
+	if !bytes.Equal(m, trimmed[84:]) {
+		t.Errorf("MatchablePubkey() does not match trimmed[84:] (got len %d, want len %d)", len(m), len(trimmed[84:]))
+	}
+
+	prefix1 := append([]byte(nil), trimmed[:84]...)
+	k.Generate()
+	prefix2 := bytes.TrimSuffix(k.SSHPubkey(), []byte("\n"))[:84]
+	if !bytes.Equal(prefix1, prefix2) {
+		t.Errorf("Skipped prefix was not constant across keys: %q != %q", prefix1, prefix2)
+	}
+}
+
 func TestMLDSA44ED25519_SSHKeygenVerify(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping ssh-keygen compatibility test in CI environment")

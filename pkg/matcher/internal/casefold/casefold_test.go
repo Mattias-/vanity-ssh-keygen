@@ -105,6 +105,30 @@ func TestPatternContains(t *testing.T) {
 			input:   "{",
 			want:    false,
 		},
+		{
+			name:    "unicode kelvin sign in pattern does not fold to ASCII k",
+			pattern: "\u212a",
+			input:   "kK",
+			want:    false,
+		},
+		{
+			name:    "ASCII k in pattern does not match unicode kelvin sign",
+			pattern: "k",
+			input:   "\u212a",
+			want:    false,
+		},
+		{
+			name:    "unicode long s does not fold to ASCII s",
+			pattern: "\u017f",
+			input:   "sS",
+			want:    false,
+		},
+		{
+			name:    "non-ASCII uppercase letter does not fold to lowercase",
+			pattern: "É",
+			input:   "é",
+			want:    false,
+		},
 	}
 
 	for _, tc := range testCases {
