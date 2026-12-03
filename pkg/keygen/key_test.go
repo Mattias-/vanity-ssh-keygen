@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/ed25519"
+	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/mldsa44ed25519"
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/rsa"
 )
 
@@ -30,6 +31,13 @@ func TestSshAdd_ED25519(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	SSHAddCompatible(t, ed25519.New())
+}
+
+func TestSshAdd_MLDSA44ED25519(t *testing.T) {
+	if os.Getenv("CI") != "" {
+		t.Skip("Skipping testing in CI environment")
+	}
+	SSHAddCompatible(t, mldsa44ed25519.New())
 }
 
 func SSHAddCompatible(t *testing.T, k SSHKey) {

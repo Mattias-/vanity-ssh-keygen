@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	cryptomldsa "crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ import (
 
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen"
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/ed25519"
+	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/mldsa"
+	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/mldsa44ed25519"
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/keygen/rsa"
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/matcher"
 	"github.com/Mattias-/vanity-ssh-keygen/pkg/matcher/ignorecase"
@@ -106,6 +109,10 @@ func main() {
 	keygen.RegisterKeygen("ed25519", func() keygen.SSHKey { return ed25519.New() })
 	keygen.RegisterKeygen("rsa-2048", func() keygen.SSHKey { return rsa.New(2048) })
 	keygen.RegisterKeygen("rsa-4096", func() keygen.SSHKey { return rsa.New(4096) })
+	keygen.RegisterKeygen("mldsa-44", func() keygen.SSHKey { return mldsa.New(cryptomldsa.MLDSA44()) })
+	keygen.RegisterKeygen("mldsa-65", func() keygen.SSHKey { return mldsa.New(cryptomldsa.MLDSA65()) })
+	keygen.RegisterKeygen("mldsa-87", func() keygen.SSHKey { return mldsa.New(cryptomldsa.MLDSA87()) })
+	keygen.RegisterKeygen("mldsa44-ed25519", func() keygen.SSHKey { return mldsa44ed25519.New() })
 
 	defaultThreads := runtime.NumCPU()
 	overrideThreads := os.Getenv("OVERRIDE_DEFAULT_THREADS")

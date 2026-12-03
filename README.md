@@ -6,7 +6,7 @@ A high-performance SSH vanity key generator written in Go. It allows you to find
 
 - **Multi-threaded:** Automatically utilizes all available CPU cores.
 - **High Performance:** Optimized ED25519 generation and matching (zero-allocation hot loop).
-- **Multiple Algorithms:** Supports ED25519 and RSA (2048/4096 bit).
+- **Multiple Algorithms:** Supports ED25519, RSA (2048/4096 bit), ML-DSA (44/65/87), and ML-DSA-44 + Ed25519 hybrid (`mldsa44-ed25519`).
 - **Flexible Matching:** Support for case-insensitive matching.
 - **Graceful Shutdown:** Handles `SIGINT` and `SIGTERM` to stop workers cleanly.
 - **Observability:** Built-in support for OpenTelemetry metrics, logs, and profiling (pprof/Pyroscope).
@@ -23,6 +23,11 @@ Find an ED25519 key containing "abc" (case-insensitive):
 Find an RSA-4096 key:
 ```bash
 ./vanity-ssh-keygen test -t rsa-4096
+```
+
+Find a hybrid ML-DSA-44 + Ed25519 key:
+```bash
+./vanity-ssh-keygen test -t mldsa44-ed25519
 ```
 
 Use specific number of threads and output to JSON:
@@ -46,7 +51,7 @@ Flags:
       --matcher="ignorecase"     Matcher used to find a vanity SSH key. One of:
                                  ignorecase,ignorecase-ed25519
   -t, --key-type="ed25519"       Key type to generate. One of:
-                                 ed25519,rsa-2048,rsa-4096
+                                 ed25519,rsa-2048,rsa-4096,mldsa-44,mldsa-65,mldsa-87,mldsa44-ed25519
   -j, --threads=8                Execution threads. Defaults to the number of
                                  logical CPU cores
       --profile                  Profile the process. Write pprof CPU profile to
@@ -97,7 +102,7 @@ go test -bench . -benchmem ./...
 ## Development
 
 ### Requirements
-- Go 1.22+
+- Go 1.27+
 - `golangci-lint` (for linting)
 
 ### Common Tasks
