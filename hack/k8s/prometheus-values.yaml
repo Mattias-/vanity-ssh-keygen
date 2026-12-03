@@ -1586,26 +1586,5 @@ forceNamespace: null
 # adds additional scrape configs to prometheus.yml
 # must be a string so you have to add a | after extraScrapeConfigs:
 # example adds prometheus-blackbox-exporter scrape config
-extraScrapeConfigs: |
-  - job_name: node
-    scrape_interval: 10s
-    static_configs:
-      - targets:
-        - 34.247.34.236:9100 # i-0f02399be83ffbf93
-        - 3.250.81.102:9100 # i-0d9bb9bac2f699cda
-        - 54.229.52.246:9100 # i-0a3cf00853622f5e3
-        - 34.246.163.125:9100 # i-0be23d78f9161605b
-        - 34.247.191.6:9100 # i-041934ead072aa1ca
-        - 3.248.195.146:9100 # i-02dbb19d4d210c606
-
-  - job_name: keygen
-    scrape_interval: 10s
-    static_configs:
-      - targets:
-        - 34.247.34.236:9101 # i-0f02399be83ffbf93
-        - 3.250.81.102:9101 # i-0d9bb9bac2f699cda
-        - 54.229.52.246:9101 # i-0a3cf00853622f5e3
-        - 34.246.163.125:9101 # i-0be23d78f9161605b
-        - 34.247.191.6:9101 # i-041934ead072aa1ca
-        - 3.248.195.146:9101 # i-02dbb19d4d210c606
+extraScrapeConfigs: ""
 

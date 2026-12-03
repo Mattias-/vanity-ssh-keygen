@@ -405,3 +405,59 @@ func TestLevelHandler(t *testing.T) {
 		t.Errorf("expected info log to be emitted, got %q", buf.String())
 	}
 }
+
+func TestPyroscopeConfig(t *testing.T) {
+	t.Run("missing PYROSCOPE_SERVER returns error", func(t *testing.T) {
+		t.Setenv("PYROSCOPE_SERVER", "")
+		a := &app{config: config{PyroscopeProfile: true}}
+
+		_, err := a.pyroscopeConfig()
+		if err == nil {
+			t.Fatal("expected error when PYROSCOPE_SERVER is empty")
+		}
+		const wantMsg = "PYROSCOPE_SERVER environment variable must be set when --pyroscope-profile is enabled"
+		if err.Error() != wantMsg {
+			t.Errorf("error = %q, want %q", err.Error(), wantMsg)
+		}
+	})
+
+	t.Run("populates server address and credentials", func(t *testing.T) {
+		t.Setenv("PYROSCOPE_SERVER", "https://pyroscope.example.com")
+		t.Setenv("GRAFANA_INSTANCE_ID", "12345")
+		t.Setenv("TOKEN", "secret-token")
+
+		a := &app{config: config{PyroscopeProfile: true, Debug: false}}
+		cfg, err := a.pyroscopeConfig()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ServerAddress != "https://pyroscope.example.com" {
+			t.Errorf("ServerAddress = %q, want %q", cfg.ServerAddress, "https://pyroscope.example.com")
+		}
+		if cfg.ApplicationName != serviceName {
+			t.Errorf("ApplicationName = %q, want %q", cfg.ApplicationName, serviceName)
+		}
+		if cfg.BasicAuthUser != "12345" {
+			t.Errorf("BasicAuthUser = %q, want %q", cfg.BasicAuthUser, "12345")
+		}
+		if cfg.BasicAuthPassword != "secret-token" {
+			t.Errorf("BasicAuthPassword = %q, want %q", cfg.BasicAuthPassword, "secret-token")
+		}
+		if cfg.Logger != nil {
+			t.Errorf("expected nil Logger when Debug is false")
+		}
+	})
+
+	t.Run("enables logger when debug is true", func(t *testing.T) {
+		t.Setenv("PYROSCOPE_SERVER", "https://pyroscope.example.com")
+		a := &app{config: config{PyroscopeProfile: true, Debug: true}}
+
+		cfg, err := a.pyroscopeConfig()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Logger == nil {
+			t.Errorf("expected non-nil Logger when Debug is true")
+		}
+	})
+}

@@ -63,11 +63,9 @@ func TestWorkerConcurrentCount(t *testing.T) {
 	w.SetResultChan(make(chan SSHKey, 1))
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		w.Run(ctx)
-	}()
+	})
 
 	var prev int64
 	for {

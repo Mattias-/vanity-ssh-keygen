@@ -117,9 +117,7 @@ func TestWorkerPoolConcurrentGetStats(t *testing.T) {
 	var wg sync.WaitGroup
 	// Poll GetStats concurrently with Start and while workers are running
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -134,7 +132,7 @@ func TestWorkerPoolConcurrentGetStats(t *testing.T) {
 					}
 				}
 			}
-		}()
+		})
 	}
 
 	wp.Start(ctx)

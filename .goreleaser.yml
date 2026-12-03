@@ -3,7 +3,6 @@ version: 2
 
 before:
   hooks:
-    - go mod tidy
     - go mod download
 
 builds:
@@ -30,7 +29,7 @@ kos:
   - build: vanity-ssh-keygen
     tags:
       - "{{.Version}}"
-      - latest
+      - "{{ if not .Prerelease }}latest{{ end }}"
     bare: true
     base_image: gcr.io/distroless/static-debian13:nonroot
     creation_time: "{{.CommitTimestamp}}"

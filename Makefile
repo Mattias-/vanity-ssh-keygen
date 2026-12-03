@@ -6,7 +6,7 @@ build:
 	go build -o vanity-ssh-keygen ./cmd/vanity-ssh-keygen
 
 test:
-	go test ./...
+	go test -race ./...
 
 lint:
 	golangci-lint run

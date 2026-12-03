@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,8 +133,8 @@ func (a *app) shutdownAll() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var err error
-	for i := len(a.shutdownFuncs) - 1; i >= 0; i-- {
-		err = errors.Join(err, a.shutdownFuncs[i](shutdownCtx))
+	for _, v := range slices.Backward(a.shutdownFuncs) {
+		err = errors.Join(err, v(shutdownCtx))
 	}
 	if err != nil {
 		slog.Error("Error shutting down", "error", err)
@@ -143,6 +144,33 @@ func (a *app) shutdownAll() {
 
 func (a *app) addShutdownFunc(fn func(context.Context) error) {
 	a.shutdownFuncs = append(a.shutdownFuncs, fn)
+}
+
+func (a *app) pyroscopeConfig() (pyroscope.Config, error) {
+	serverAddress := os.Getenv("PYROSCOPE_SERVER")
+	if serverAddress == "" {
+		return pyroscope.Config{}, errors.New("PYROSCOPE_SERVER environment variable must be set when --pyroscope-profile is enabled")
+	}
+
+	var logger pyroscope.Logger
+	if a.config.Debug {
+		logger = pyroscope.StandardLogger
+	}
+
+	return pyroscope.Config{
+		Logger:            logger,
+		ApplicationName:   serviceName,
+		ServerAddress:     serverAddress,
+		BasicAuthUser:     os.Getenv("GRAFANA_INSTANCE_ID"),
+		BasicAuthPassword: os.Getenv("TOKEN"),
+		Tags: map[string]string{
+			"instanceID":         instanceID,
+			"platform":           fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+			"cpus":               fmt.Sprintf("%d", runtime.NumCPU()),
+			"service_git_ref":    fmt.Sprintf("v%s", version),
+			"service_repository": "https://github.com/Mattias-/vanity-ssh-keygen",
+		},
+	}, nil
 }
 
 func main() {
@@ -280,25 +308,12 @@ func run() int {
 	}
 
 	if a.config.PyroscopeProfile {
-		profiler, err := pyroscope.Start(pyroscope.Config{
-			Logger: func() pyroscope.Logger {
-				if a.config.Debug {
-					return pyroscope.StandardLogger
-				}
-				return nil
-			}(),
-			ApplicationName: serviceName,
-			// ServerAddress:     os.Getenv("PYROSCOPE_SERVER"),
-			BasicAuthUser:     os.Getenv("GRAFANA_INSTANCE_ID"),
-			BasicAuthPassword: os.Getenv("TOKEN"),
-			Tags: map[string]string{
-				"instanceID":         instanceID,
-				"platform":           fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
-				"cpus":               fmt.Sprintf("%d", runtime.NumCPU()),
-				"service_git_ref":    fmt.Sprintf("v%s", version),
-				"service_repository": "https://github.com/Mattias-/vanity-ssh-keygen",
-			},
-		})
+		cfg, err := a.pyroscopeConfig()
+		if err != nil {
+			slog.Error(err.Error())
+			return 1
+		}
+		profiler, err := pyroscope.Start(cfg)
 		if err != nil {
 			slog.Error("Could not start profiling", "error", err)
 			return 1
@@ -360,9 +375,7 @@ func (a *app) runKeygen(ctx context.Context, matcher matcher.Matcher, kg keygen.
 	var statsWG sync.WaitGroup
 	if a.config.StatsLogInterval > 0 {
 		ticker := time.NewTicker(a.config.StatsLogInterval)
-		statsWG.Add(1)
-		go func() {
-			defer statsWG.Done()
+		statsWG.Go(func() {
 			defer ticker.Stop()
 			for {
 				select {
@@ -372,7 +385,7 @@ func (a *app) runKeygen(ctx context.Context, matcher matcher.Matcher, kg keygen.
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	select {
